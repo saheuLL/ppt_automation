@@ -75,12 +75,14 @@ class App(tk.Tk):
         top.pack(fill="x")
         self._path_row(top, 0, "PPT 폴더", self.folder, self._pick_folder)
         self._path_row(top, 1, "베이스 PPT", self.base, lambda: self._pick_open(self.base))
-        self._path_row(top, 2, "결과 저장", self.out, self._pick_save)
+        self._out_widgets = self._path_row(top, 2, "결과 저장", self.out, self._pick_save)
         ttk.Checkbutton(
             top,
             text="베이스 PPT에 직접 추가 (이름 유지, .bak 백업 생성)",
             variable=self.in_place,
+            command=self._toggle_out,
         ).grid(row=3, column=1, sticky="w", pady=2)
+        self._toggle_out()
         top.columnconfigure(1, weight=1)
 
         ttk.Label(self, text="파일명 리스트 (한 줄에 하나씩 붙여넣기)").pack(anchor="w", padx=10)
@@ -100,8 +102,17 @@ class App(tk.Tk):
     # ---- UI helpers
     def _path_row(self, parent, row, label, var, cmd) -> None:
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=2)
-        ttk.Entry(parent, textvariable=var).grid(row=row, column=1, sticky="ew", padx=6)
-        ttk.Button(parent, text="찾기", command=cmd).grid(row=row, column=2)
+        entry = ttk.Entry(parent, textvariable=var)
+        entry.grid(row=row, column=1, sticky="ew", padx=6)
+        btn = ttk.Button(parent, text="찾기", command=cmd)
+        btn.grid(row=row, column=2)
+        return entry, btn
+
+    def _toggle_out(self) -> None:
+        """Output path is only needed when not appending to the base in place."""
+        state = "disabled" if self.in_place.get() else "normal"
+        for w in self._out_widgets:
+            w.config(state=state)
 
     def _pick_folder(self) -> None:
         d = filedialog.askdirectory()

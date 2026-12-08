@@ -34,15 +34,39 @@ def list_ppts(folder: Path) -> list[Path]:
     )
 
 
-def find_candidates(name: str, files: list[Path]) -> list[Path]:
-    """Exact stem match wins; otherwise fall back to substring match (case-insensitive)."""
-    key = normalize(name)
+_LEAD_NUM = re.compile(r"^\s*\d+\s*[.)\]:-]*\s*")
+_TRAIL_KEY = re.compile(r"\s*[(\[]\s*[A-Ga-g][#b♯♭]?m?\s*[)\]]\s*$")
+
+
+def clean_query(name: str) -> str:
+    """Strip list decoration: leading numbering ("1. ") and trailing key marks ("(G)")."""
+    s = _LEAD_NUM.sub("", name)
+    s = _TRAIL_KEY.sub("", s)
+    return s.strip()
+
+
+def _search(key: str, files: list[Path]) -> list[Path]:
     if not key:
         return []
     exact = [p for p in files if normalize(p.stem) == key]
     if exact:
         return exact
     return [p for p in files if key in normalize(p.stem)]
+
+
+def find_candidates(name: str, files: list[Path]) -> list[Path]:
+    """Exact stem match wins, then substring match (case-insensitive).
+
+    If the raw text finds nothing, retry with numbering / key marks removed
+    ("1. 꽃들도(G)" -> "꽃들도").
+    """
+    found = _search(normalize(name), files)
+    if found:
+        return found
+    cleaned = clean_query(name)
+    if cleaned and cleaned != name.strip():
+        return _search(normalize(cleaned), files)
+    return []
 
 
 def match_all(names: list[str], folder: Path) -> list[Match]:

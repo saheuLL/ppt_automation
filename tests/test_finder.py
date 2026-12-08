@@ -30,3 +30,10 @@ def test_ignores_spaces_and_separators():
 
 def test_case_insensitive():
     assert find_candidates("AAA", [Path("aaa.pptx")]) == [Path("aaa.pptx")]
+
+
+def test_numbering_and_key_marks_are_ignored():
+    files = [Path("이곳에 생명샘 솟아나 (꽃들도)_Wide.PPT"), Path("다른 곡.pptx")]
+    assert find_candidates("1. 꽃들도(G)", files) == [files[0]]
+    assert find_candidates("12) 꽃들도 (Ab)", files) == [files[0]]
+    assert find_candidates("3. 없는곡(C#)", files) == []
