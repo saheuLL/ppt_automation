@@ -1,17 +1,23 @@
-"""Tkinter GUI: paste a name list, press the button, watch the log."""
+"""CustomTkinter GUI: paste a name list, press the button, watch the log."""
 from __future__ import annotations
 
+import ctypes
 import json
 import queue
+import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
 
 from .downloader import WebCandidate, download_candidate, search_web
 from .finder import Match, match_all, parse_names
 
 CONFIG = Path.home() / ".ppt_merger.json"
+APP_ICON = Path(__file__).resolve().parent / "public" / "app.ico"
+APP_ID = "saheull.ppt_merger.app"
 
 
 def _load_config() -> dict:
@@ -28,76 +34,160 @@ def _save_config(data: dict) -> None:
         pass
 
 
-class ChoiceDialog(tk.Toplevel):
-    """Modal list: pick one of several candidate files, or skip."""
+def _apply_icon(win: tk.Misc) -> None:
+    """Apply custom .ico to window titlebar and taskbar (overrides CTk's 200ms default)."""
+    if not APP_ICON.is_file():
+        return
+    icon_str = str(APP_ICON)
 
-    def __init__(self, parent: tk.Misc, match: Match):
+    def _set() -> None:
+        try:
+            win.iconbitmap(icon_str)
+        except Exception:
+            pass
+
+    _set()
+    win.after(250, _set)
+
+
+class _PickerDialog(ctk.CTkToplevel):
+    """Modal list dialog for picking one candidate item, or skipping."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        title: str,
+        prompt: str,
+        labels: list[str],
+        ok_text: str,
+        width: int = 640,
+    ) -> None:
         super().__init__(parent)
-        self.title("후보 선택")
-        self.result: Path | None = None
-        self.match = match
-        ttk.Label(self, text=f"'{match.name}' 후보가 {len(match.candidates)}개입니다:").pack(
-            padx=10, pady=(10, 4), anchor="w"
+        self.title(title)
+        self.geometry(f"{width}x420")
+        self.resizable(True, True)
+        self.selected_index: int | None = None
+        _apply_icon(self)
+
+        is_dark = ctk.get_appearance_mode().lower() == "dark"
+        lb_bg = "#2b2b2b" if is_dark else "#ffffff"
+        lb_fg = "#f0f0f0" if is_dark else "#1a1a1a"
+        sel_bg = "#1f6aa5"
+
+        ctk.CTkLabel(
+            self,
+            text=prompt,
+            font=("Malgun Gothic", 13, "bold"),
+            anchor="w",
+        ).pack(fill="x", padx=16, pady=(16, 8))
+
+        frame = ctk.CTkFrame(self, corner_radius=10)
+        frame.pack(fill="both", expand=True, padx=16, pady=(0, 12))
+
+        scroll = ctk.CTkScrollbar(frame)
+        scroll.pack(side="right", fill="y", padx=(0, 4), pady=4)
+
+        self.lb = tk.Listbox(
+            frame,
+            font=("Malgun Gothic", 10),
+            bg=lb_bg,
+            fg=lb_fg,
+            selectbackground=sel_bg,
+            selectforeground="#ffffff",
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=0,
+            activestyle="none",
+            yscrollcommand=scroll.set,
         )
-        self.lb = tk.Listbox(self, width=70, height=min(12, len(match.candidates)))
-        for p in match.candidates:
-            self.lb.insert("end", p.name)
-        self.lb.selection_set(0)
-        self.lb.pack(padx=10)
+        for label in labels:
+            self.lb.insert("end", " " + label)
+        if labels:
+            self.lb.selection_set(0)
+        self.lb.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=8)
+        scroll.configure(command=self.lb.yview)
         self.lb.bind("<Double-Button-1>", lambda _e: self._ok())
-        row = ttk.Frame(self)
-        row.pack(pady=10)
-        ttk.Button(row, text="선택", command=self._ok).pack(side="left", padx=4)
-        ttk.Button(row, text="건너뛰기", command=self.destroy).pack(side="left", padx=4)
+        self.lb.bind("<Return>", lambda _e: self._ok())
+
+        btn_row = ctk.CTkFrame(self, fg_color="transparent")
+        btn_row.pack(pady=(0, 16))
+        ctk.CTkButton(
+            btn_row, text=ok_text, width=120, corner_radius=8, command=self._ok
+        ).pack(side="left", padx=6)
+        ctk.CTkButton(
+            btn_row,
+            text="건너뛰기",
+            width=100,
+            corner_radius=8,
+            fg_color=("gray75", "gray30"),
+            hover_color=("gray65", "gray40"),
+            text_color=("gray10", "gray95"),
+            command=self.destroy,
+        ).pack(side="left", padx=6)
+
         self.transient(parent)
         self.grab_set()
+        self.lb.focus_set()
         parent.wait_window(self)
 
     def _ok(self) -> None:
         sel = self.lb.curselection()
         if sel:
-            self.result = self.match.candidates[sel[0]]
+            self.selected_index = sel[0]
         self.destroy()
 
 
-class WebChoiceDialog(tk.Toplevel):
+class ChoiceDialog(_PickerDialog):
+    """Modal list: pick one of several local candidate files, or skip."""
+
+    def __init__(self, parent: tk.Misc, match: Match):
+        super().__init__(
+            parent,
+            title="후보 선택",
+            prompt=f"'{match.name}' 후보가 {len(match.candidates)}개입니다:",
+            labels=[p.name for p in match.candidates],
+            ok_text="선택",
+            width=600,
+        )
+        self.result: Path | None = (
+            match.candidates[self.selected_index]
+            if self.selected_index is not None
+            else None
+        )
+
+
+class WebChoiceDialog(_PickerDialog):
     """Modal list: pick one of several online candidates to download, or skip."""
 
     def __init__(self, parent: tk.Misc, name: str, candidates: list[WebCandidate]):
-        super().__init__(parent)
-        self.title("온라인 다운로드 후보 선택")
-        self.result: WebCandidate | None = None
-        self.candidates = candidates
-        ttk.Label(
-            self, text=f"'{name}' 로컬에 없어 온라인에서 {len(candidates)}개 찾았습니다:"
-        ).pack(padx=10, pady=(10, 4), anchor="w")
-        self.lb = tk.Listbox(self, width=85, height=min(14, len(candidates)))
-        for c in candidates:
-            self.lb.insert("end", c.label)
-        self.lb.selection_set(0)
-        self.lb.pack(padx=10)
-        self.lb.bind("<Double-Button-1>", lambda _e: self._ok())
-        row = ttk.Frame(self)
-        row.pack(pady=10)
-        ttk.Button(row, text="다운로드 선택", command=self._ok).pack(side="left", padx=4)
-        ttk.Button(row, text="건너뛰기", command=self.destroy).pack(side="left", padx=4)
-        self.transient(parent)
-        self.grab_set()
-        parent.wait_window(self)
-
-    def _ok(self) -> None:
-        sel = self.lb.curselection()
-        if sel:
-            self.result = self.candidates[sel[0]]
-        self.destroy()
+        super().__init__(
+            parent,
+            title="온라인 다운로드 후보 선택",
+            prompt=f"'{name}' 로컬에 없어 온라인에서 {len(candidates)}개 찾았습니다:",
+            labels=[c.label for c in candidates],
+            ok_text="다운로드 선택",
+            width=720,
+        )
+        self.result: WebCandidate | None = (
+            candidates[self.selected_index]
+            if self.selected_index is not None
+            else None
+        )
 
 
-class App(tk.Tk):
+class App(ctk.CTk):
     def __init__(self) -> None:
-        super().__init__()
-        self.title("PPT 합치기")
-        self.geometry("820x680")
         cfg = _load_config()
+        self._theme = "dark" if cfg.get("theme") == "dark" else "light"
+        ctk.set_appearance_mode(self._theme)
+        ctk.set_default_color_theme("blue")
+
+        super().__init__()
+        self.title("피피티 생성")
+        self.geometry("880x760")
+        self.minsize(720, 620)
+        _apply_icon(self)
+
         self.folder = tk.StringVar(value=cfg.get("folder", ""))
         self.base = tk.StringVar(value=cfg.get("base", ""))
         self.out = tk.StringVar(value=cfg.get("out", ""))
@@ -105,54 +195,135 @@ class App(tk.Tk):
         self.web_download = tk.BooleanVar(value=cfg.get("web_download", True))
         self.q: queue.Queue[str | None] = queue.Queue()
 
-        top = ttk.Frame(self, padding=10)
-        top.pack(fill="x")
-        self._path_row(top, 0, "PPT 폴더", self.folder, self._pick_folder)
-        self._path_row(top, 1, "베이스 PPT", self.base, lambda: self._pick_open(self.base))
-        self._out_widgets = self._path_row(top, 2, "결과 저장", self.out, self._pick_save)
-        ttk.Checkbutton(
+        # ---- Top card: title + paths + options
+        top = ctk.CTkFrame(self, corner_radius=12)
+        top.pack(fill="x", padx=16, pady=(14, 8))
+        top.columnconfigure(1, weight=1)
+
+        header = ctk.CTkFrame(top, fg_color="transparent")
+        header.grid(row=0, column=0, columnspan=3, sticky="ew", padx=14, pady=(10, 6))
+        ctk.CTkLabel(
+            header, text="PPT 자동 생성", font=("Malgun Gothic", 16, "bold")
+        ).pack(side="left")
+        self.theme_btn = ctk.CTkButton(
+            header,
+            text="",
+            width=96,
+            height=28,
+            corner_radius=8,
+            fg_color=("gray82", "gray28"),
+            hover_color=("gray72", "gray38"),
+            text_color=("gray10", "gray95"),
+            font=("Malgun Gothic", 11),
+            command=self._toggle_theme,
+        )
+        self.theme_btn.pack(side="right")
+
+        self._path_row(top, 1, "PPT 폴더", self.folder, self._pick_folder)
+        self._path_row(top, 2, "베이스 PPT", self.base, lambda: self._pick_open(self.base))
+        self._out_widgets = self._path_row(top, 3, "결과 저장", self.out, self._pick_save)
+
+        ctk.CTkCheckBox(
             top,
             text="베이스 PPT에 직접 추가 (이름 유지, 성공 시 백업 자동 삭제)",
             variable=self.in_place,
+            font=("Malgun Gothic", 12),
+            checkbox_width=20,
+            checkbox_height=20,
             command=self._toggle_out,
-        ).grid(row=3, column=1, sticky="w", pady=2)
-        ttk.Checkbutton(
+        ).grid(row=4, column=1, columnspan=2, sticky="w", padx=8, pady=(8, 4))
+
+        ctk.CTkCheckBox(
             top,
             text="없는 파일 인터넷에서 검색 후 다운로드 (찬송가 배경O / PPT악보 Wide 우선)",
             variable=self.web_download,
-        ).grid(row=4, column=1, sticky="w", pady=2)
+            font=("Malgun Gothic", 12),
+            checkbox_width=20,
+            checkbox_height=20,
+        ).grid(row=5, column=1, columnspan=2, sticky="w", padx=8, pady=(2, 12))
         self._toggle_out()
-        top.columnconfigure(1, weight=1)
 
-        ttk.Label(self, text="파일명 리스트 (한 줄에 하나씩 붙여넣기)").pack(anchor="w", padx=10)
-        self.text = scrolledtext.ScrolledText(self, height=12, font=("Malgun Gothic", 10))
-        self.text.pack(fill="both", expand=True, padx=10, pady=(2, 6))
+        # ---- Middle card: pasted song list
+        list_card = ctk.CTkFrame(self, corner_radius=12)
+        list_card.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+        ctk.CTkLabel(
+            list_card,
+            text="파일명 리스트 (한 줄에 하나씩 붙여넣기)",
+            font=("Malgun Gothic", 12, "bold"),
+        ).pack(anchor="w", padx=14, pady=(10, 4))
+        self.text = ctk.CTkTextbox(
+            list_card, height=160, corner_radius=8, font=("Malgun Gothic", 12)
+        )
+        self.text.pack(fill="both", expand=True, padx=14, pady=(0, 12))
 
-        self.btn = ttk.Button(self, text="생성", command=self.on_run)
+        # ---- Run button
+        self.btn = ctk.CTkButton(
+            self,
+            text="PPT 생성",
+            width=200,
+            height=40,
+            corner_radius=10,
+            font=("Malgun Gothic", 14, "bold"),
+            command=self.on_run,
+        )
         self.btn.pack(pady=4)
 
-        ttk.Label(self, text="로그").pack(anchor="w", padx=10)
-        self.log_box = scrolledtext.ScrolledText(
-            self, height=14, state="disabled", font=("Consolas", 9)
+        # ---- Bottom card: log viewer
+        log_card = ctk.CTkFrame(self, corner_radius=12)
+        log_card.pack(fill="both", expand=True, padx=16, pady=(4, 14))
+        ctk.CTkLabel(
+            log_card, text="로그", font=("Malgun Gothic", 12, "bold")
+        ).pack(anchor="w", padx=14, pady=(10, 4))
+        self.log_box = ctk.CTkTextbox(
+            log_card, height=180, corner_radius=8, state="disabled", font=("Consolas", 11)
         )
-        self.log_box.tag_config("error", foreground="#d32f2f")
-        self.log_box.pack(fill="both", expand=True, padx=10, pady=(2, 10))
+        self.log_box.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+
+        self._sync_theme_ui()
         self.after(100, self._drain)
 
     # ---- UI helpers
-    def _path_row(self, parent, row, label, var, cmd) -> None:
-        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=2)
-        entry = ttk.Entry(parent, textvariable=var)
-        entry.grid(row=row, column=1, sticky="ew", padx=6)
-        btn = ttk.Button(parent, text="찾기", command=cmd)
-        btn.grid(row=row, column=2)
+    def _path_row(self, parent, row, label, var, cmd):
+        ctk.CTkLabel(
+            parent, text=label, font=("Malgun Gothic", 12), width=76, anchor="w"
+        ).grid(row=row, column=0, sticky="w", padx=(14, 4), pady=4)
+        entry = ctk.CTkEntry(
+            parent, textvariable=var, height=32, corner_radius=8, font=("Malgun Gothic", 11)
+        )
+        entry.grid(row=row, column=1, sticky="ew", padx=6, pady=4)
+        btn = ctk.CTkButton(
+            parent,
+            text="찾기",
+            width=70,
+            height=32,
+            corner_radius=8,
+            fg_color=("gray82", "gray28"),
+            hover_color=("gray72", "gray38"),
+            text_color=("gray10", "gray95"),
+            font=("Malgun Gothic", 11),
+            command=cmd,
+        )
+        btn.grid(row=row, column=2, padx=(4, 14), pady=4)
         return entry, btn
+
+    def _sync_theme_ui(self) -> None:
+        is_dark = self._theme == "dark"
+        self.theme_btn.configure(text="라이트 모드" if is_dark else "다크 모드")
+        self.log_box.tag_config("error", foreground="#ff6b6b" if is_dark else "#d32f2f")
+
+    def _toggle_theme(self) -> None:
+        self._theme = "light" if self._theme == "dark" else "dark"
+        ctk.set_appearance_mode(self._theme)
+        self._sync_theme_ui()
+        cfg = _load_config()
+        cfg["theme"] = self._theme
+        _save_config(cfg)
 
     def _toggle_out(self) -> None:
         """Output path is only needed when not appending to the base in place."""
         state = "disabled" if self.in_place.get() else "normal"
         for w in self._out_widgets:
-            w.config(state=state)
+            w.configure(state=state)
 
     def _pick_folder(self) -> None:
         d = filedialog.askdirectory()
@@ -165,7 +336,9 @@ class App(tk.Tk):
             var.set(f)
 
     def _pick_save(self) -> None:
-        f = filedialog.asksaveasfilename(defaultextension=".pptx", filetypes=[("PowerPoint", "*.pptx")])
+        f = filedialog.asksaveasfilename(
+            defaultextension=".pptx", filetypes=[("PowerPoint", "*.pptx")]
+        )
         if f:
             self.out.set(f)
 
@@ -183,15 +356,15 @@ class App(tk.Tk):
             while True:
                 msg = self.q.get_nowait()
                 if msg is None:
-                    self.btn.config(state="normal")
+                    self.btn.configure(state="normal")
                     continue
-                self.log_box.config(state="normal")
+                self.log_box.configure(state="normal")
                 if self._is_error_log(msg):
                     self.log_box.insert("end", msg + "\n", "error")
                 else:
                     self.log_box.insert("end", msg + "\n")
                 self.log_box.see("end")
-                self.log_box.config(state="disabled")
+                self.log_box.configure(state="disabled")
         except queue.Empty:
             pass
         self.after(100, self._drain)
@@ -217,6 +390,7 @@ class App(tk.Tk):
                 "out": str(out),
                 "in_place": in_place,
                 "web_download": web_dl,
+                "theme": self._theme,
             }
         )
 
@@ -246,7 +420,7 @@ class App(tk.Tk):
 
         target = None if in_place else out
         if not_found:
-            self.btn.config(state="disabled")
+            self.btn.configure(state="disabled")
             threading.Thread(
                 target=self._search_web_worker,
                 args=(folder, base, target, plan, not_found, missing),
@@ -283,7 +457,7 @@ class App(tk.Tk):
         web_results: list[tuple[int, str, list[WebCandidate]]],
         missing: list[str],
     ) -> None:
-        self.btn.config(state="normal")
+        self.btn.configure(state="normal")
         for idx, name, cands in web_results:
             if not cands:
                 self.log(f"[웹 없음] {name}")
@@ -319,7 +493,7 @@ class App(tk.Tk):
         if not messagebox.askyesno("확인", msg):
             return self.log("취소했습니다.")
 
-        self.btn.config(state="disabled")
+        self.btn.configure(state="disabled")
         threading.Thread(
             target=self._work, args=(folder, base, items, target), daemon=True
         ).start()
@@ -361,6 +535,11 @@ class App(tk.Tk):
 
 
 def main() -> None:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+        except Exception:
+            pass
     App().mainloop()
 
 
