@@ -71,17 +71,18 @@ def _fix_text_boxes(src_slide, dst_slide) -> None:
 
 
 def merge(base: Path, sources: list[Path], output: Path | None = None, log=print) -> None:
-    """Append each source whole to base, keeping source formatting.
+    """Keep only slide 1 of base, append each source whole, keeping source formatting.
 
-    output=None: append in place and save over base (name unchanged; a backup
-    `<name>.bak.pptx` is written first). Existing base slides are kept.
-    output given: keep only slide 1 of base and save the result as a new file.
+    output=None: overwrite base in place (name unchanged; a backup `<name>.bak.pptx`
+    is written first and deleted automatically if Save succeeds).
+    output given: save the result as a new file.
     """
     import shutil
 
     import win32com.client  # imported lazily so the rest is testable without pywin32
 
     in_place = output is None
+    backup: Path | None = None
     if in_place:
         backup = base.with_name(f"{base.stem}.bak{base.suffix}")
         shutil.copy2(base, backup)
@@ -90,14 +91,14 @@ def merge(base: Path, sources: list[Path], output: Path | None = None, log=print
     log(f"베이스 열기: {base.name}")
     app = win32com.client.Dispatch("PowerPoint.Application")
     base_pres = app.Presentations.Open(str(base.resolve()), WithWindow=False)
+    saved = False
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         try:
-            if not in_place:
-                # Delete from the end so indexes stay valid
-                for i in range(base_pres.Slides.Count, 1, -1):
-                    base_pres.Slides(i).Delete()
-                log("베이스: 1번 슬라이드만 남김")
+            # Delete from the end so indexes stay valid
+            for i in range(base_pres.Slides.Count, 1, -1):
+                base_pres.Slides(i).Delete()
+            log("베이스: 1번 슬라이드만 남김")
 
             for n, src_path in enumerate(sources):
                 log(f"[{n + 1}/{len(sources)}] 붙이는 중: {src_path.name}")
@@ -131,9 +132,17 @@ def merge(base: Path, sources: list[Path], output: Path | None = None, log=print
             log("저장 중...")
             if in_place:
                 base_pres.Save()
+                saved = True
                 log(f"저장 완료: {base}")
             else:
                 base_pres.SaveAs(str(output.resolve()))
+                saved = True
                 log(f"저장 완료: {output}")
         finally:
             base_pres.Close()
+            if in_place and backup is not None:
+                if saved and backup.exists():
+                    backup.unlink()
+                    log(f"백업 자동 삭제: {backup.name}")
+                elif not saved and backup.exists():
+                    log(f"오류로 백업 유지: {backup.name}")

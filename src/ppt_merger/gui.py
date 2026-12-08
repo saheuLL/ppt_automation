@@ -8,6 +8,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+from .downloader import WebCandidate, download_candidate, search_web
 from .finder import Match, match_all, parse_names
 
 CONFIG = Path.home() / ".ppt_merger.json"
@@ -59,6 +60,38 @@ class ChoiceDialog(tk.Toplevel):
         self.destroy()
 
 
+class WebChoiceDialog(tk.Toplevel):
+    """Modal list: pick one of several online candidates to download, or skip."""
+
+    def __init__(self, parent: tk.Misc, name: str, candidates: list[WebCandidate]):
+        super().__init__(parent)
+        self.title("온라인 다운로드 후보 선택")
+        self.result: WebCandidate | None = None
+        self.candidates = candidates
+        ttk.Label(
+            self, text=f"'{name}' 로컬에 없어 온라인에서 {len(candidates)}개 찾았습니다:"
+        ).pack(padx=10, pady=(10, 4), anchor="w")
+        self.lb = tk.Listbox(self, width=85, height=min(14, len(candidates)))
+        for c in candidates:
+            self.lb.insert("end", c.label)
+        self.lb.selection_set(0)
+        self.lb.pack(padx=10)
+        self.lb.bind("<Double-Button-1>", lambda _e: self._ok())
+        row = ttk.Frame(self)
+        row.pack(pady=10)
+        ttk.Button(row, text="다운로드 선택", command=self._ok).pack(side="left", padx=4)
+        ttk.Button(row, text="건너뛰기", command=self.destroy).pack(side="left", padx=4)
+        self.transient(parent)
+        self.grab_set()
+        parent.wait_window(self)
+
+    def _ok(self) -> None:
+        sel = self.lb.curselection()
+        if sel:
+            self.result = self.candidates[sel[0]]
+        self.destroy()
+
+
 class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
@@ -69,6 +102,7 @@ class App(tk.Tk):
         self.base = tk.StringVar(value=cfg.get("base", ""))
         self.out = tk.StringVar(value=cfg.get("out", ""))
         self.in_place = tk.BooleanVar(value=cfg.get("in_place", True))
+        self.web_download = tk.BooleanVar(value=cfg.get("web_download", True))
         self.q: queue.Queue[str | None] = queue.Queue()
 
         top = ttk.Frame(self, padding=10)
@@ -78,10 +112,15 @@ class App(tk.Tk):
         self._out_widgets = self._path_row(top, 2, "결과 저장", self.out, self._pick_save)
         ttk.Checkbutton(
             top,
-            text="베이스 PPT에 직접 추가 (이름 유지, .bak 백업 생성)",
+            text="베이스 PPT에 직접 추가 (이름 유지, 성공 시 백업 자동 삭제)",
             variable=self.in_place,
             command=self._toggle_out,
         ).grid(row=3, column=1, sticky="w", pady=2)
+        ttk.Checkbutton(
+            top,
+            text="없는 파일 인터넷에서 검색 후 다운로드 (찬송가 배경O / PPT악보 Wide 우선)",
+            variable=self.web_download,
+        ).grid(row=4, column=1, sticky="w", pady=2)
         self._toggle_out()
         top.columnconfigure(1, weight=1)
 
@@ -96,6 +135,7 @@ class App(tk.Tk):
         self.log_box = scrolledtext.ScrolledText(
             self, height=14, state="disabled", font=("Consolas", 9)
         )
+        self.log_box.tag_config("error", foreground="#d32f2f")
         self.log_box.pack(fill="both", expand=True, padx=10, pady=(2, 10))
         self.after(100, self._drain)
 
@@ -133,6 +173,11 @@ class App(tk.Tk):
         """Thread-safe: worker threads call this, the main loop prints."""
         self.q.put(msg)
 
+    @staticmethod
+    def _is_error_log(msg: str) -> bool:
+        prefixes = ("[실패]", "[오류]", "[없음]", "[웹 없음]", "[경고]", "찾지 못했거나 건너뛴 항목:")
+        return msg.lstrip().startswith(prefixes)
+
     def _drain(self) -> None:
         try:
             while True:
@@ -141,7 +186,10 @@ class App(tk.Tk):
                     self.btn.config(state="normal")
                     continue
                 self.log_box.config(state="normal")
-                self.log_box.insert("end", msg + "\n")
+                if self._is_error_log(msg):
+                    self.log_box.insert("end", msg + "\n", "error")
+                else:
+                    self.log_box.insert("end", msg + "\n")
                 self.log_box.see("end")
                 self.log_box.config(state="disabled")
         except queue.Empty:
@@ -161,45 +209,146 @@ class App(tk.Tk):
         names = parse_names(self.text.get("1.0", "end"))
         if not names:
             return messagebox.showerror("오류", "파일명 리스트를 입력하세요.")
+        web_dl = self.web_download.get()
         _save_config(
-            {"folder": str(folder), "base": str(base), "out": str(out), "in_place": in_place}
+            {
+                "folder": str(folder),
+                "base": str(base),
+                "out": str(out),
+                "in_place": in_place,
+                "web_download": web_dl,
+            }
         )
 
         self.log(f"--- 검색 시작 ({len(names)}개) ---")
-        resolved: list[Path] = []
+        plan: list[Path | WebCandidate | None] = []
+        not_found: list[tuple[int, str]] = []
         missing: list[str] = []
         for m in match_all(names, folder):
             if not m.candidates:
                 self.log(f"[없음] {m.name}")
-                missing.append(m.name)
+                if web_dl:
+                    not_found.append((len(plan), m.name))
+                    plan.append(None)
+                else:
+                    missing.append(m.name)
             elif len(m.candidates) == 1:
                 self.log(f"[확인] {m.name} -> {m.candidates[0].name}")
-                resolved.append(m.candidates[0])
+                plan.append(m.candidates[0])
             else:
                 picked = ChoiceDialog(self, m).result
                 if picked:
                     self.log(f"[선택] {m.name} -> {picked.name}")
-                    resolved.append(picked)
+                    plan.append(picked)
                 else:
                     self.log(f"[건너뜀] {m.name}")
                     missing.append(m.name)
 
+        target = None if in_place else out
+        if not_found:
+            self.btn.config(state="disabled")
+            threading.Thread(
+                target=self._search_web_worker,
+                args=(folder, base, target, plan, not_found, missing),
+                daemon=True,
+            ).start()
+            return
+
+        self._confirm_and_merge(folder, base, target, plan, missing)
+
+    def _search_web_worker(
+        self,
+        folder: Path,
+        base: Path,
+        target: Path | None,
+        plan: list[Path | WebCandidate | None],
+        not_found: list[tuple[int, str]],
+        missing: list[str],
+    ) -> None:
+        self.log(f"--- 온라인 검색 시작 ({len(not_found)}개) ---")
+        web_results: list[tuple[int, str, list[WebCandidate]]] = []
+        for idx, name in not_found:
+            cands = search_web(name, log=self.log)
+            web_results.append((idx, name, cands))
+        self.after(
+            0, self._on_web_search_done, folder, base, target, plan, web_results, missing
+        )
+
+    def _on_web_search_done(
+        self,
+        folder: Path,
+        base: Path,
+        target: Path | None,
+        plan: list[Path | WebCandidate | None],
+        web_results: list[tuple[int, str, list[WebCandidate]]],
+        missing: list[str],
+    ) -> None:
+        self.btn.config(state="normal")
+        for idx, name, cands in web_results:
+            if not cands:
+                self.log(f"[웹 없음] {name}")
+                missing.append(name)
+                continue
+            picked = WebChoiceDialog(self, name, cands).result
+            if picked:
+                self.log(f"[웹 선택] {name} -> {picked.label}")
+                plan[idx] = picked
+            else:
+                self.log(f"[웹 건너뜀] {name}")
+                missing.append(name)
+        self._confirm_and_merge(folder, base, target, plan, missing)
+
+    def _confirm_and_merge(
+        self,
+        folder: Path,
+        base: Path,
+        target: Path | None,
+        plan: list[Path | WebCandidate | None],
+        missing: list[str],
+    ) -> None:
+        items = [x for x in plan if x is not None]
         if missing:
             self.log(f"찾지 못했거나 건너뛴 항목: {', '.join(missing)}")
-        if not resolved:
+        if not items:
             return self.log("합칠 파일이 없습니다.")
-        if not messagebox.askyesno("확인", f"{len(resolved)}개 파일을 합칠까요?"):
+
+        dl_count = sum(1 for x in items if isinstance(x, WebCandidate))
+        msg = f"{len(items)}개 파일을 합칠까요?"
+        if dl_count:
+            msg += f" (온라인 다운로드 {dl_count}개 포함)"
+        if not messagebox.askyesno("확인", msg):
             return self.log("취소했습니다.")
 
         self.btn.config(state="disabled")
-        target = None if in_place else out
-        threading.Thread(target=self._work, args=(base, resolved, target), daemon=True).start()
+        threading.Thread(
+            target=self._work, args=(folder, base, items, target), daemon=True
+        ).start()
 
-    def _work(self, base: Path, sources: list[Path], out: Path | None) -> None:
+    def _work(
+        self,
+        folder: Path,
+        base: Path,
+        items: list[Path | WebCandidate],
+        out: Path | None,
+    ) -> None:
         import pythoncom  # COM must be initialised in every thread that uses it
 
         pythoncom.CoInitialize()
         try:
+            sources: list[Path] = []
+            for item in items:
+                if isinstance(item, WebCandidate):
+                    downloaded = download_candidate(
+                        item, folder, prefer_wide=True, log=self.log
+                    )
+                    if downloaded:
+                        sources.append(downloaded)
+                else:
+                    sources.append(item)
+            if not sources:
+                self.log("합칠 파일이 없습니다.")
+                return
+
             from .merger import merge
 
             merge(base, sources, out, log=self.log)

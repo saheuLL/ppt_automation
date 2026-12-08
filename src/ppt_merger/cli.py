@@ -5,6 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from .downloader import WebCandidate, download_candidate, search_web
 from .finder import Match, match_all, parse_names
 
 
@@ -36,12 +37,27 @@ def choose(match: Match) -> Path | None:
             return match.candidates[int(ans) - 1]
 
 
+def choose_web(name: str, candidates: list[WebCandidate]) -> WebCandidate | None:
+    print(f"\n'{name}' 온라인 후보가 {len(candidates)}개입니다:")
+    for i, c in enumerate(candidates, 1):
+        print(f"  {i}. {c.label}")
+    while True:
+        ans = input("번호 선택 (s=건너뛰기, q=중단): ").strip().lower()
+        if ans == "q":
+            sys.exit("중단했습니다.")
+        if ans == "s":
+            return None
+        if ans.isdigit() and 1 <= int(ans) <= len(candidates):
+            return candidates[int(ans) - 1]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="PPT list merger")
     ap.add_argument("--folder", required=True, type=Path, help="PPT가 있는 폴더")
     ap.add_argument("--base", required=True, type=Path, help="베이스 PPT (1번 슬라이드만 유지)")
     ap.add_argument("--out", type=Path, help="결과 PPT (생략하면 베이스에 직접 추가, 이름 유지)")
     ap.add_argument("--list", type=Path, help="이름 리스트 txt 파일 (생략하면 붙여넣기 입력)")
+    ap.add_argument("--no-web", action="store_true", help="없는 파일 온라인 검색/다운로드 비활성화")
     args = ap.parse_args()
 
     if args.list:
@@ -57,6 +73,15 @@ def main() -> None:
     for m in match_all(names, args.folder):
         if not m.candidates:
             print(f"[없음] '{m.name}' 에 해당하는 PPT를 찾지 못했습니다.")
+            if not args.no_web:
+                cands = search_web(m.name)
+                if cands:
+                    picked_web = choose_web(m.name, cands)
+                    if picked_web:
+                        dl = download_candidate(picked_web, args.folder, prefer_wide=True)
+                        if dl:
+                            resolved.append(dl)
+                            continue
             missing.append(m.name)
         elif len(m.candidates) == 1:
             print(f"[확인] {m.name} -> {m.candidates[0].name}")
