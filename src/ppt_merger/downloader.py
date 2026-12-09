@@ -22,6 +22,9 @@ USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ppt-merger/0.1"
 
 CWY_SITEMAP = "https://cwy0675.tistory.com/sitemap.xml"
 CWY_TTL_SEC = 7 * 24 * 3600  # 1주일 캐시
+CWY_PPT_CAT = "https://cwy0675.tistory.com/category/PPT%EC%95%85%EB%B3%B4"
+CWY_CAT_TTL_SEC = 30 * 24 * 3600  # 한 달 캐시
+MAX_CWY_PAGES = 350  # 비정상 HTML로 인한 과도한 페이지 요청 방지
 
 GETWATER_HYMN_CAT = (
     "https://getwater.tistory.com/category/"
@@ -148,23 +151,29 @@ def get_cwy_index(log=print, cache_dir: Path = CACHE_DIR) -> list[dict[str, str]
     return items
 
 
-def get_hymn_index(log=print, cache_dir: Path = CACHE_DIR) -> list[dict[str, str]]:
-    cache = cache_dir / "getwater_hymns.json"
-    if cache in _MEM_CACHE:
-        return _MEM_CACHE[cache]
-    cached = _load_cache(cache, GETWATER_TTL_SEC)
+def _fetch_category_index(
+    cat_url: str,
+    cache_path: Path,
+    ttl_sec: int,
+    max_pages_cap: int,
+    label: str,
+    log=print,
+) -> list[dict[str, str]]:
+    if cache_path in _MEM_CACHE:
+        return _MEM_CACHE[cache_path]
+    cached = _load_cache(cache_path, ttl_sec)
     if cached is not None:
-        _MEM_CACHE[cache] = cached
+        _MEM_CACHE[cache_path] = cached
         return cached
-    log("새찬송가(배경 O) 목록을 불러오는 중... (최초 1회만 소요)")
-    first_html = _fetch_text(GETWATER_HYMN_CAT, timeout=20)
+    log(f"{label} 목록을 불러오는 중... (최초 1회만 소요)")
+    first_html = _fetch_text(cat_url, timeout=20)
     first_items, max_page = parse_getwater_category_page(first_html)
-    max_page = min(max_page, MAX_HYMN_PAGES)
+    max_page = min(max_page, max_pages_cap)
 
     all_items: list[dict[str, str]] = list(first_items)
     if max_page > 1:
-        urls = [f"{GETWATER_HYMN_CAT}?page={p}" for p in range(2, max_page + 1)]
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        urls = [f"{cat_url}?page={p}" for p in range(2, max_page + 1)]
+        with ThreadPoolExecutor(max_workers=6) as ex:
             for page_html in ex.map(_fetch_text, urls):
                 page_items, _ = parse_getwater_category_page(page_html)
                 all_items.extend(page_items)
@@ -173,10 +182,33 @@ def get_hymn_index(log=print, cache_dir: Path = CACHE_DIR) -> list[dict[str, str
     for it in all_items:
         dedup.setdefault(it["url"], it)
     result = list(dedup.values())
-    _MEM_CACHE[cache] = result
-    _save_cache(cache, result)
-    log(f"새찬송가 목록 캐시 완료 ({len(result)}건)")
+    _MEM_CACHE[cache_path] = result
+    _save_cache(cache_path, result)
+    log(f"{label} 목록 캐시 완료 ({len(result)}건)")
     return result
+
+
+def get_cwy_category_index(log=print, cache_dir: Path = CACHE_DIR) -> list[dict[str, str]]:
+    """Full PPT악보 category index (includes older posts beyond sitemap's 6,000-URL cap)."""
+    return _fetch_category_index(
+        CWY_PPT_CAT,
+        cache_dir / "cwy0675_all.json",
+        CWY_CAT_TTL_SEC,
+        MAX_CWY_PAGES,
+        "PPT악보 전체(오래된 곡 포함)",
+        log=log,
+    )
+
+
+def get_hymn_index(log=print, cache_dir: Path = CACHE_DIR) -> list[dict[str, str]]:
+    return _fetch_category_index(
+        GETWATER_HYMN_CAT,
+        cache_dir / "getwater_hymns.json",
+        GETWATER_TTL_SEC,
+        MAX_HYMN_PAGES,
+        "새찬송가(배경 O)",
+        log=log,
+    )
 
 
 @lru_cache(maxsize=4)
@@ -277,9 +309,18 @@ def search_web(
 
     try:
         cwy = get_cwy_index(log=log, cache_dir=cache_dir)
-        return search_entries(query, [], cwy, limit=limit)
+        hits = search_entries(query, [], cwy, limit=limit)
+        if hits:
+            return hits
     except Exception as e:
         log(f"[경고] PPT악보 목록 불러오기 실패: {e}")
+
+    # 2단계 폴백: sitemap(최신 6,000건)에 없는 오래된 곡은 전체 카테고리에서 검색
+    try:
+        cwy_all = get_cwy_category_index(log=log, cache_dir=cache_dir)
+        return search_entries(query, [], cwy_all, limit=limit)
+    except Exception as e:
+        log(f"[경고] PPT악보 전체 목록 불러오기 실패: {e}")
         return []
 
 

@@ -109,3 +109,30 @@ def test_parse_legacy_tistory_attachments():
         "https://t1.daumcdn.net/cfile/tistory/CCC",
         "어두워진 세상 길_Wide.PPT",
     )
+
+
+def test_search_web_falls_back_to_cwy_category_cache(tmp_path):
+    import json
+    from ppt_merger.downloader import _MEM_CACHE, search_web
+
+    _MEM_CACHE.clear()
+    # Sitemap cache has only newer songs, missing "오소서 진리의 성령님"
+    (tmp_path / "cwy0675.json").write_text(
+        json.dumps([{"url": "https://cwy0675.tistory.com/entry/other", "title": "다른곡 PPT"}]),
+        encoding="utf-8",
+    )
+    # Full category cache has the older song
+    (tmp_path / "cwy0675_all.json").write_text(
+        json.dumps(
+            [
+                {
+                    "url": "https://cwy0675.tistory.com/1393",
+                    "title": "오소서 진리의 성령님 이 땅 흔들며 임하소서 (부흥 2000) NWC PPT 악보 가사",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    hits = search_web("오소서 진리의 성령님", cache_dir=tmp_path, log=lambda _m: None)
+    assert len(hits) == 1
+    assert hits[0].url == "https://cwy0675.tistory.com/1393"

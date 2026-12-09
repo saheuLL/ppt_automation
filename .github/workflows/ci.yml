@@ -1,8 +1,12 @@
 name: CI
+
+# 평소 코드 push / PR 때마다 빠르게(리눅스, ~20초) 단위 테스트만 실행해
+# 개발 중 실수를 바로 잡는 용도 (배포용 exe 빌드는 release.yml에서 담당)
 on: [push, pull_request]
+
 jobs:
   test:
-    runs-on: ubuntu-latest   # COM merge is not tested in CI; only finder logic
+    runs-on: ubuntu-latest   # COM 병합은 Windows 전용이라 CI에서는 finder/downloader만 테스트
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
