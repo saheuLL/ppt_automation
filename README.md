@@ -5,11 +5,23 @@
 
 > **실행 환경:** Windows 64비트 + Microsoft PowerPoint 설치 필요 (Python 별도 설치 불필요)
 
-## 다운로드 (일반 사용자)
+## 실행 방법
+
+### 방법 1. `PPT만들기.bat`으로 실행 (Windows 11 스마트 앱 컨트롤 차단 시 추천)
+Windows 11의 **스마트 앱 컨트롤**이 서명 없는 `.exe` 실행을 차단하는 PC에서는 이 방법을 사용하세요.
+1. Microsoft Store에서 **Python 3.13**을 설치합니다. (최초 1회)
+2. 이 저장소를 ZIP으로 다운로드(우측 상단 `Code → Download ZIP`) 후 압축을 풉니다.
+3. 폴더 안의 **`PPT만들기.bat`**을 더블클릭합니다.
+   - 최초 1회 필요한 패키지를 자동 설치한 뒤 프로그램이 실행됩니다.
+   - 두 번째부터는 검은 창 없이 바로 GUI가 열립니다.
+
+### 방법 2. 단일 `.exe` 파일로 실행 (스마트 앱 컨트롤이 꺼진 PC)
 1. [GitHub Releases](https://github.com/saheuLL/ppt_automation/releases/latest)에서 **`PPT만들기.exe`**를 다운로드합니다.
 2. 처음 실행 시 Windows SmartScreen 경고가 뜨면 `추가 정보 → 실행`을 누릅니다.
-3. 최초 1회 우측 상단 **`[설정]`**에서 찬양 PPT가 모여 있는 **PPT 폴더**를 지정합니다.
-4. 메인 화면에서 **베이스 PPT**를 고르고, 곡 목록을 한 줄에 하나씩 붙여넣은 뒤 **`[PPT 만들기]`**를 누릅니다.
+
+### 기본 사용 순서
+1. 최초 1회 우측 상단 **`[설정]`**에서 찬양 PPT가 모여 있는 **PPT 폴더**를 지정합니다.
+2. 메인 화면에서 **베이스 PPT**를 고르고, 곡 목록을 한 줄에 하나씩 붙여넣은 뒤 **`[PPT 만들기]`**를 누릅니다.
 
 ## 주요 기능
 - **베이스 PPT 직접 저장:** 베이스의 1번 슬라이드만 남기고 곡들을 순서대로 합쳐 원래 파일 이름으로 저장합니다. 저장 전 `.bak` 백업을 만들고, 성공 시 자동 삭제합니다. (설정에서 새 파일로 저장도 가능)
@@ -63,6 +75,9 @@ python -m PyInstaller --onefile --noconsole `
 ```powershell
 pytest
 ```
+
+## 라이선스
+[MIT License](LICENSE)
 
 ## 문서
 - [CHANGELOG](CHANGELOG.md)
